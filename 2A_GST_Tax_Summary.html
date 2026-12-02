@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GST Tax Summary</title>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<style>
+:root{--bg:#f4f7fb;--card:#fff;--ink:#172033;--muted:#667085;--line:#e5eaf1;--blue:#2457d6;--green:#13845b;--red:#c0392b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);font-family:Arial,Helvetica,sans-serif;color:var(--ink)}
+header{background:linear-gradient(120deg,#142d59,#2457d6);color:#fff;padding:25px 5%;}header h1{margin:0 0 7px;font-size:25px}header p{margin:0;color:#dce6ff;font-size:14px}
+main{max-width:1150px;margin:25px auto;padding:0 18px}
+.upload{background:var(--card);border:2px dashed #9eb5e8;border-radius:14px;padding:25px;text-align:center}
+.upload strong{display:block;font-size:17px;margin-bottom:8px}.upload p{color:var(--muted);font-size:13px}
+input[type=file]{max-width:100%;margin:10px auto}
+button{border:0;border-radius:8px;padding:11px 16px;font-weight:700;cursor:pointer;background:var(--blue);color:#fff;margin:5px}
+button.secondary{background:#e9eefb;color:#2149a9}button:disabled{opacity:.45;cursor:not-allowed}
+.status{margin:14px 0;padding:12px;border-radius:8px;background:#eef3ff;color:#24458e;font-size:13px;display:none}
+.error{background:#fff0ef;color:#a52b21}.success{background:#eaf8f1;color:#126344}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:20px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:17px;box-shadow:0 2px 8px #18294a08}
+.card h3{font-size:14px;color:var(--muted);margin:0 0 12px}.amount{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.section{background:var(--card);border:1px solid var(--line);border-radius:12px;margin:18px 0;padding:18px;overflow:hidden}
+.section h2{font-size:18px;margin:0 0 14px}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:12px 10px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}th:first-child,td:first-child{text-align:left}thead th{background:#f5f7fb;color:#475467;font-size:12px;text-transform:uppercase}
+tr.total{font-weight:700;background:#f1f5ff}tr.net{font-weight:800;background:#eaf8f1;color:#125d43}
+.table-wrap{overflow-x:auto}.note{font-size:12px;color:var(--muted);line-height:1.5}
+.badge{display:inline-block;background:#edf2ff;color:#2449a2;border-radius:20px;padding:5px 9px;font-size:11px;font-weight:bold}
+footer{text-align:center;color:var(--muted);font-size:12px;padding:25px}
+@media(max-width:700px){.grid{grid-template-columns:repeat(2,1fr)}header h1{font-size:21px}.amount{font-size:18px}}
+</style>
+</head>
+<body>
+<header><h1>GST Tax Summary</h1><p>Invoice + Debit Note − Credit Note | Excel Upload & Automatic Calculation</p></header>
+<main>
+<div class="upload">
+  <strong>Upload your GST Excel file</strong>
+  <p>Supported formats: .xls and .xlsx. Required sheets: Invoice, Debitnote, Creditnote.</p>
+  <input type="file" id="fileInput" accept=".xls,.xlsx">
+  <div><button id="processBtn" disabled>Process Excel File</button><button class="secondary" id="resetBtn">Reset</button></div>
+  <div class="note">File is processed inside your browser. The Excel data is not sent to a server. Internet is required to load the Excel-reading library the first time.</div>
+</div>
+<div id="status" class="status"></div>
+<div id="results" style="display:none">
+  <div class="section">
+    <h2>Final Net GST Summary <span class="badge">Invoice + Debitnote − Creditnote</span></h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Particulars</th><th>Taxable Value (₹)</th><th>IGST (₹)</th><th>CGST (₹)</th><th>SGST (₹)</th></tr></thead>
+      <tbody id="summaryBody"></tbody>
+    </table></div>
+  </div>
+  <div class="grid" id="cards"></div>
+  <div class="section">
+    <h2>Sheet-wise Details</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Sheet</th><th>Taxable Value (₹)</th><th>IGST (₹)</th><th>CGST (₹)</th><th>SGST (₹)</th><th>CESS (₹)</th><th>Source</th></tr></thead>
+      <tbody id="detailBody"></tbody>
+    </table></div>
+  </div>
+  <div class="section">
+    <h2>Calculation Information</h2>
+    <p class="note" id="info"></p>
+    <button id="downloadBtn">Download Excel Summary</button>
+    <button class="secondary" onclick="window.print()">Print / Save PDF</button>
+  </div>
+</div>
+</main>
+<footer>GST Tax Summary • Offline calculation in your browser (Excel library loads from CDN)</footer>
+<script>
+const REQUIRED = ["Invoice","Debitnote","Creditnote"];
+const FIELDS = ["Taxable Value","IGST","CGST","SGST","CESS"];
+let workbook=null, report=null;
+const $=id=>document.getElementById(id);
+const fmt=n=>(Number(n)||0).toLocaleString("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2});
+function showStatus(msg,type=""){const s=$("status");s.textContent=msg;s.className="status "+type;s.style.display="block";}
+function norm(v){return String(v??"").trim().toLowerCase().replace(/[\s_\-]/g,"");}
+function num(v){
+ if(typeof v==="number") return Number.isFinite(v)?v:0;
+ if(v===null||v===undefined||String(v).trim()==="") return 0;
+ let s=String(v).trim().replace(/₹|,/g,"").replace(/\s/g,"");
+ if(s.startsWith("(")&&s.endsWith(")")) s="-"+s.slice(1,-1);
+ const n=Number(s);return Number.isFinite(n)?n:0;
+}
+function readSheet(sheetName){
+ const ws=workbook.Sheets[sheetName];
+ if(!ws) throw new Error("Sheet '"+sheetName+"' nahi mili.");
+ const rows=XLSX.utils.sheet_to_json(ws,{header:1,defval:null,raw:true,blankrows:false});
+ let headerIndex=-1, col={};
+ for(let r=0;r<Math.min(rows.length,15);r++){
+   const row=rows[r]||[], map={};
+   row.forEach((v,i)=>{const k=norm(v);if(k)map[k]=i;});
+   const tax=map["taxablevalue"], igst=map["igst"],cgst=map["cgst"],sgst=map["sgst"];
+   if(tax!==undefined&&igst!==undefined&&cgst!==undefined&&sgst!==undefined){
+     headerIndex=r;col={tax,igst,cgst,sgst,cess:map["cess"]};break;
+   }
+ }
+ if(headerIndex<0) throw new Error(sheetName+": Taxable Value, IGST, CGST, SGST headings nahi mile.");
+ let totalRow=-1;
+ for(let r=headerIndex+1;r<rows.length;r++){
+   const row=rows[r]||[];
+   if(row.some(v=>norm(v)==="total")){totalRow=r;break;}
+ }
+ const indexes=[col.tax,col.igst,col.cgst,col.sgst,col.cess];
+ let values=[0,0,0,0,0],source="Detail rows ka sum";
+ if(totalRow>=0){
+   const row=rows[totalRow]||[];
+   values=indexes.map(i=>i===undefined?0:num(row[i]));
+   source="Excel Total row";
+ }else{
+   for(let r=headerIndex+1;r<rows.length;r++){
+     const row=rows[r]||[];
+     if(row.some(v=>norm(v)==="total")) continue;
+     // Ignore completely blank rows; sum the numeric tax columns only.
+     if(!row.some(v=>v!==null&&v!=="")) continue;
+     indexes.forEach((i,j)=>{if(i!==undefined)values[j]+=num(row[i]);});
+   }
+ }
+ return {name:sheetName,values,source,totalRow:totalRow>=0?totalRow+1:null};
+}
+function add(a,b){return a.map((v,i)=>v+b[i]);}
+function sub(a,b){return a.map((v,i)=>v-b[i]);}
+function render(){
+ const names=["Invoice","Debitnote","Creditnote"];
+ const inv=report.Invoice.values,deb=report.Debitnote.values,cred=report.Creditnote.values;
+ const net=sub(add(inv,deb),cred);
+ const labels=["Invoice (+)","Debitnote (+)","Creditnote (−)","Net Total"];
+ const arr=[inv,deb,cred,net];
+ $("summaryBody").innerHTML=arr.map((v,i)=>`<tr class="${i===3?"net":""}"><td>${labels[i]}</td>${v.slice(0,4).map(x=>`<td>${fmt(x)}</td>`).join("")}</tr>`).join("");
+ $("detailBody").innerHTML=names.map(n=>{const x=report[n];return `<tr><td>${n}</td>${x.values.map(v=>`<td>${fmt(v)}</td>`).join("")}<td>${x.source}</td></tr>`}).join("");
+ $("cards").innerHTML=[["Net Taxable Value",net[0]],["Net IGST",net[1]],["Net CGST",net[2]],["Net SGST",net[3]],["Net Total GST",net[1]+net[2]+net[3]],["Net CESS",net[4]]].map(([k,v])=>`<div class="card"><h3>${k}</h3><div class="amount">₹ ${fmt(v)}</div></div>`).join("");
+ $("info").textContent=names.map(n=>`${n}: ${report[n].source}${report[n].totalRow?" (Excel row "+report[n].totalRow+")":""}`).join(" | ")+". ISD sheet ko calculation mein include nahi kiya gaya.";
+ $("results").style.display="block";
+}
+$("fileInput").addEventListener("change",e=>{
+  const hasFile=!!(e.target.files&&e.target.files.length);
+  $("processBtn").disabled=!hasFile;
+  $("results").style.display="none";
+  if(hasFile) $("processBtn").click(); // Automatically process immediately after file selection
+});
+$("processBtn").addEventListener("click",async()=>{
+ try{
+   if(typeof XLSX==="undefined")throw new Error("Excel reader library load nahi hui. Internet connection check karke page reload karein.");
+   const file=$("fileInput").files[0];if(!file)throw new Error("Pehle Excel file select karein.");
+   const data=await file.arrayBuffer();workbook=XLSX.read(data,{type:"array",cellDates:false});
+   const missing=REQUIRED.filter(n=>!workbook.SheetNames.some(s=>norm(s)===norm(n)));
+   if(missing.length)throw new Error("Required sheet missing: "+missing.join(", "));
+   const actual={};REQUIRED.forEach(n=>{actual[n]=workbook.SheetNames.find(s=>norm(s)===norm(n));});
+   report={};REQUIRED.forEach(n=>report[n]=readSheet(actual[n]));
+   render();showStatus("Excel file successfully read. Net GST summary ready.","success");
+ }catch(err){showStatus(err.message||String(err),"error");$("results").style.display="none";}
+});
+$("resetBtn").addEventListener("click",()=>{$("fileInput").value="";$("processBtn").disabled=true;$("results").style.display="none";$("status").style.display="none";workbook=null;report=null;});
+$("downloadBtn").addEventListener("click",()=>{
+ if(!report)return;
+ const fields=["Taxable Value","IGST","CGST","SGST","CESS"];
+ const rows=[["Particulars",...fields]];
+ ["Invoice","Debitnote","Creditnote"].forEach(n=>rows.push([n,...report[n].values]));
+ const net=sub(add(report.Invoice.values,report.Debitnote.values),report.Creditnote.values);
+ rows.push(["Net Total (Invoice + Debitnote - Creditnote)",...net]);
+ const wb=XLSX.utils.book_new();const ws=XLSX.utils.aoa_to_sheet(rows);
+ ws["!cols"]=[{wch:42},{wch:18},{wch:16},{wch:16},{wch:16},{wch:16}];
+ XLSX.utils.book_append_sheet(wb,ws,"GST Summary");
+ XLSX.writeFile(wb,"GST_Tax_Summary.xlsx");
+});
+</script>
+</body>
+</html>
